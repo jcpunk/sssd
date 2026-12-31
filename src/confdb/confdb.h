@@ -152,6 +152,7 @@
 #define CONFDB_PAM_INITGROUPS_SCHEME "pam_initgroups_scheme"
 #define CONFDB_PAM_GSSAPI_SERVICES "pam_gssapi_services"
 #define CONFDB_PAM_GSSAPI_CHECK_UPN "pam_gssapi_check_upn"
+#define CONFDB_PAM_GSSAPI_CHECK_UPN_METHOD "pam_gssapi_check_upn_method"
 #define CONFDB_PAM_GSSAPI_INDICATORS_MAP "pam_gssapi_indicators_map"
 #define CONFDB_PAM_GSSAPI_INDICATORS_APPLY "pam_gssapi_indicators_apply"
 #define CONFDB_PAM_PASSKEY_AUTH "pam_passkey_auth"
@@ -358,6 +359,20 @@ enum sss_domain_mpg_mode {
     MPG_DEFAULT, /* Use default value for given id mapping. */
 };
 
+enum pam_gssapi_check_upn_method {
+    PAM_GSSAPI_CHECK_UPN_INHERIT, /* Use the parent domain or [pam] value. */
+    PAM_GSSAPI_CHECK_UPN_PROVIDER_UPN, /* Find the user by the UPN. */
+    PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME, /* Compare with the local name. */
+    /* Unknown value in a trusted domain section. The check fails. */
+    PAM_GSSAPI_CHECK_UPN_INVALID,
+};
+
+/* A NULL value gives PAM_GSSAPI_CHECK_UPN_INHERIT. An unknown value gives
+ * EINVAL. */
+int
+confdb_parse_gssapi_check_upn_method(const char *value,
+                                     enum pam_gssapi_check_upn_method *_method);
+
 /**
  * Data structure storing all of the basic features
  * of a domain.
@@ -456,6 +471,7 @@ struct sss_domain_info {
     /* List of PAM services that are allowed to authenticate with GSSAPI. */
     char **gssapi_services;
     char *gssapi_check_upn; /* true | false | NULL */
+    enum pam_gssapi_check_upn_method gssapi_check_upn_method;
     /* List of indicators associated with the specific PAM service */
     char **gssapi_indicators_map;
     /* List of additional Kerberos ticket data assigned to authentication

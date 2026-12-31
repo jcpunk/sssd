@@ -105,6 +105,7 @@ struct cache_req_data {
 
     bool bypass_cache;
     bool bypass_dp;
+    bool disable_switch_to_upn;
 
     /* if set, only search in the listed domains */
     char **requested_domains;

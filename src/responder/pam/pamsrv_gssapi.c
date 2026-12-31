@@ -87,6 +87,17 @@ static bool pam_gssapi_should_check_upn(struct pam_ctx *pam_ctx,
     return pam_ctx->gssapi_check_upn;
 }
 
+enum pam_gssapi_check_upn_method
+pam_gssapi_get_check_upn_method(const struct pam_ctx *pam_ctx,
+                                const struct sss_domain_info *domain)
+{
+    if (domain->gssapi_check_upn_method != PAM_GSSAPI_CHECK_UPN_INHERIT) {
+        return domain->gssapi_check_upn_method;
+    }
+
+    return pam_ctx->gssapi_check_upn_method;
+}
+
 static int pam_gssapi_check_indicators(TALLOC_CTX *mem_ctx,
                                        const char *pam_service,
                                        char **gssapi_indicators_map,
@@ -509,6 +520,7 @@ struct gssapi_state {
     char **auth_indicators;
     char **indicators_apply_sid;
     bool established;
+    enum pam_gssapi_check_upn_method check_upn_method;
     gss_ctx_id_t ctx;
     struct sss_idmap_ctx *idmap_ctx;
 };
@@ -1090,6 +1102,193 @@ static errno_t pam_cmd_gssapi_sec_ctx_parse(struct cli_protocol *pctx,
 
 static void pam_cmd_gssapi_sec_ctx_done(struct tevent_req *req);
 
+static errno_t gssapi_get_localname(struct gssapi_state *state,
+                                    char **_localname)
+{
+    gss_name_t client_name = GSS_C_NO_NAME;
+    gss_OID mech = GSS_C_NO_OID;
+    gss_buffer_desc buf = GSS_C_EMPTY_BUFFER;
+    OM_uint32 major;
+    OM_uint32 minor;
+    char *localname;
+
+    major = gss_inquire_context(&minor, state->ctx, &client_name, NULL, NULL,
+                                &mech, NULL, NULL, NULL);
+    if (major != GSS_S_COMPLETE) {
+        gssapi_log_error(major, minor);
+        return EIO;
+    }
+
+    if (client_name == GSS_C_NO_NAME || mech == GSS_C_NO_OID
+            || !gss_oid_equal(mech, gss_mech_krb5)) {
+        DEBUG(SSSDBG_OP_FAILURE, "Mechanism is not Kerberos 5\n");
+        gss_release_name(&minor, &client_name);
+        return EACCES;
+    }
+
+    /* WARNING: keep gss_localname(). Do not use gss_authorize_localname(),
+     * gss_userok() or krb5_kuserok() here. They can obey ~/.k5login, which
+     * lets the owner of that file select the principals that pass.
+     *
+     * gss_localname() uses the Kerberos library localauth mapping. By default
+     * this comes from krb5.conf, but localauth plugins can also provide
+     * mappings. Do not rely on the SSSD localauth plugin in this process:
+     * _SSS_LOOPS=NO stops its request to the NSS responder, so it can answer
+     * only from the memory cache. */
+    major = gss_localname(&minor, client_name, mech, &buf);
+    if (major != GSS_S_COMPLETE) {
+        gssapi_log_error(major, minor);
+    }
+    gss_release_name(&minor, &client_name);
+
+    if (major != GSS_S_COMPLETE || buf.length == 0 || buf.value == NULL
+            || memchr(buf.value, '\0', buf.length) != NULL
+            || !sss_utf8_check(buf.value, buf.length)) {
+        DEBUG(SSSDBG_OP_FAILURE, "No valid local name for principal [%s]\n",
+              state->authenticated_upn);
+        gss_release_buffer(&minor, &buf);
+        return EACCES;
+    }
+
+    localname = talloc_strndup(state, buf.value, buf.length);
+    gss_release_buffer(&minor, &buf);
+    if (localname == NULL) {
+        return ENOMEM;
+    }
+
+    *_localname = localname;
+
+    return EOK;
+}
+
+errno_t pam_gssapi_check_localname(const struct sss_domain_info *domain,
+                                   const char *username,
+                                   const char *localname)
+{
+    TALLOC_CTX *tmp_ctx;
+    char *local_name = NULL;
+    char *local_domain = NULL;
+    char *user_name = NULL;
+    errno_t ret;
+
+    tmp_ctx = talloc_new(NULL);
+    if (tmp_ctx == NULL) {
+        return ENOMEM;
+    }
+
+    /* The username is the internal name of the user: name@domain. */
+    ret = sss_parse_internal_fqname(tmp_ctx, username, &user_name, NULL);
+    if (ret != EOK) {
+        goto done;
+    }
+
+    ret = sss_parse_name(tmp_ctx, domain->names, localname, &local_domain,
+                         &local_name);
+    if (ret == ENOMEM) {
+        goto done;
+    } else if (ret != EOK) {
+        /* The local name is not a name that this domain can have. */
+        ret = EACCES;
+        goto done;
+    }
+
+    /* sss_parse_name() does not resolve the flat name of a domain, so the
+     * flat name is compared here. A local name with no domain part is a user
+     * of the domain of the target user, as the UPN lookup searches only that
+     * domain. */
+    if (local_domain != NULL
+            && strcasecmp(local_domain, domain->name) != 0
+            && (domain->flat_name == NULL
+                || strcasecmp(local_domain, domain->flat_name) != 0)) {
+        ret = EACCES;
+        goto done;
+    }
+
+    if (!sss_string_equal(domain->case_sensitive, local_name, user_name)) {
+        ret = EACCES;
+        goto done;
+    }
+
+    ret = EOK;
+
+done:
+    talloc_free(tmp_ctx);
+    return ret;
+}
+
+static errno_t pam_gssapi_check_krb5_localname(struct gssapi_state *state)
+{
+    char *localname = NULL;
+    errno_t ret;
+
+    ret = gssapi_get_localname(state, &localname);
+    if (ret != EOK) {
+        return ret;
+    }
+
+    ret = pam_gssapi_check_localname(state->domain, state->username,
+                                     localname);
+    if (ret == EOK) {
+        DEBUG(SSSDBG_TRACE_FUNC, "User [%s] is the local name [%s] of "
+              "principal [%s].\n",
+              state->username, localname, state->authenticated_upn);
+    } else if (ret == EACCES) {
+        DEBUG(SSSDBG_TRACE_FUNC, "Local name [%s] of principal [%s] is not "
+              "target user [%s]. Authentication failed.\n", localname,
+              state->authenticated_upn, state->username);
+    } else {
+        DEBUG(SSSDBG_CRIT_FAILURE,
+              "Unable to check local name [%s] [%d]: %s\n",
+              localname, ret, sss_strerror(ret));
+    }
+
+    talloc_free(localname);
+    return ret;
+}
+
+static struct tevent_req *
+pam_gssapi_lookup_account(struct gssapi_state *state)
+{
+    struct cli_ctx *cli_ctx = state->cli_ctx;
+    struct cache_req_data *data;
+    struct tevent_req *req;
+
+    if (state->check_upn_method == PAM_GSSAPI_CHECK_UPN_PROVIDER_UPN) {
+        DEBUG(SSSDBG_TRACE_FUNC, "Checking that target user matches UPN\n");
+
+        return cache_req_user_by_upn_send(cli_ctx, cli_ctx->ev, cli_ctx->rctx,
+                                          cli_ctx->rctx->ncache, 0,
+                                          CACHE_REQ_POSIX_DOM,
+                                          state->domain->name,
+                                          state->authenticated_upn);
+    }
+
+    DEBUG(SSSDBG_TRACE_FUNC, "Checking that target user still exists\n");
+
+    data = cache_req_data_name(state, CACHE_REQ_USER_BY_NAME,
+                               state->username);
+    if (data == NULL) {
+        return NULL;
+    }
+
+    /* The target user is an account name. A fallback to a UPN search would
+     * check a different attribute and search other domains. */
+    cache_req_data_set_disable_switch_to_upn(data, true);
+
+    req = cache_req_send(cli_ctx, cli_ctx->ev, cli_ctx->rctx,
+                         cli_ctx->rctx->ncache, 0, CACHE_REQ_POSIX_DOM,
+                         state->domain->name, data);
+    if (req == NULL) {
+        talloc_free(data);
+        return NULL;
+    }
+
+    /* The request uses the data until it completes. */
+    talloc_steal(req, data);
+
+    return req;
+}
+
 int
 pam_cmd_gssapi_sec_ctx(struct cli_ctx *cli_ctx)
 {
@@ -1190,6 +1389,11 @@ pam_cmd_gssapi_sec_ctx(struct cli_ctx *cli_ctx)
              * ENOENT means the check is not applicable */
             goto done;
         }
+        /* The indicators check matched but no indicators apply to this
+         * PAM service (ENOENT). Treat it as a passed check. */
+        if (ret == ENOENT) {
+            ret = EOK;
+        }
     }
 
     if (!pam_gssapi_should_check_upn(pam_ctx, domain)) {
@@ -1197,18 +1401,38 @@ pam_cmd_gssapi_sec_ctx(struct cli_ctx *cli_ctx)
         goto done;
     }
 
-    /* We have established the security context. Now check the the principal
-     * used for authorization can be associated with the user. We have
-     * already done initgroups before so we could just search the sysdb
-     * directly, but use cache req to avoid looking up a possible expired
+    state->check_upn_method = pam_gssapi_get_check_upn_method(pam_ctx, domain);
+    switch (state->check_upn_method) {
+    case PAM_GSSAPI_CHECK_UPN_PROVIDER_UPN:
+        /* Continue with the UPN lookup. */
+        break;
+    case PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME:
+        ret = pam_gssapi_check_krb5_localname(state);
+        if (ret != EOK) {
+            goto done;
+        }
+        break;
+    case PAM_GSSAPI_CHECK_UPN_INVALID:
+        DEBUG(SSSDBG_CRIT_FAILURE,
+              "Invalid value of %s in the trusted domain [%s]. "
+              "GSSAPI authentication fails.\n",
+              CONFDB_PAM_GSSAPI_CHECK_UPN_METHOD, domain->name);
+        ret = EINVAL;
+        goto done;
+    default:
+        DEBUG(SSSDBG_CRIT_FAILURE, "Invalid value of %s for domain [%s]\n",
+              CONFDB_PAM_GSSAPI_CHECK_UPN_METHOD, domain->name);
+        ret = EINVAL;
+        goto done;
+    }
+
+    /* We have established the security context. Now refresh the target user
+     * and, for provider_upn, check that the principal is associated with that
+     * user. We have already done initgroups before so we could just search
+     * the sysdb directly, but use cache req to avoid accepting an expired
      * object if the handshake took longer. */
 
-    DEBUG(SSSDBG_TRACE_FUNC, "Checking that target user matches UPN\n");
-
-    req = cache_req_user_by_upn_send(cli_ctx, cli_ctx->ev, cli_ctx->rctx,
-                                     cli_ctx->rctx->ncache, 0,
-                                     CACHE_REQ_POSIX_DOM,
-                                     domain->name, state->authenticated_upn);
+    req = pam_gssapi_lookup_account(state);
     if (req == NULL) {
         DEBUG(SSSDBG_CRIT_FAILURE, "Out of memory!\n");
         ret = ENOMEM;
@@ -1223,6 +1447,7 @@ done:
     DEBUG(SSSDBG_TRACE_FUNC, "Returning [%d]: %s\n", ret, sss_strerror(ret));
 
     if (ret == EOK) {
+        DEBUG(SSSDBG_TRACE_FUNC, "Authentication was successful.\n");
         sss_packet_set_error(pctx->creq->out, EOK);
     } else {
         sss_cmd_send_error(cli_ctx, ret);
@@ -1243,33 +1468,60 @@ static void pam_cmd_gssapi_sec_ctx_done(struct tevent_req *req)
     state = tevent_req_callback_data(req, struct gssapi_state);
     pctx = talloc_get_type(state->cli_ctx->protocol_ctx, struct cli_protocol);
 
-    ret = cache_req_user_by_upn_recv(state, req, &result);
+    ret = cache_req_single_domain_recv(state, req, &result);
     talloc_zfree(req);
     if (ret == ENOENT || ret == ERR_DOMAIN_NOT_FOUND) {
         /* We have no match. Return failure. */
-        DEBUG(SSSDBG_TRACE_FUNC, "User with UPN [%s] was not found. "
-              "Authentication failed.\n", state->authenticated_upn);
+        if (state->check_upn_method == PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME) {
+            DEBUG(SSSDBG_TRACE_FUNC, "User [%s] was not found. "
+                  "Authentication failed.\n", state->username);
+        } else {
+            DEBUG(SSSDBG_TRACE_FUNC, "User with UPN [%s] was not found. "
+                  "Authentication failed.\n",
+                  state->authenticated_upn);
+        }
         ret = EACCES;
         goto done;
     } else if (ret != EOK) {
         /* Generic error. Return failure. */
-        DEBUG(SSSDBG_CRIT_FAILURE, "Unable to lookup user by UPN [%d]: %s\n",
-              ret, sss_strerror(ret));
+        if (state->check_upn_method == PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME) {
+            DEBUG(SSSDBG_CRIT_FAILURE,
+                  "Unable to lookup user [%s] [%d]: %s\n",
+                  state->username, ret, sss_strerror(ret));
+        } else {
+            DEBUG(SSSDBG_CRIT_FAILURE,
+                  "Unable to lookup user by UPN [%d]: %s\n",
+                  ret, sss_strerror(ret));
+        }
         goto done;
     }
 
     /* Check that username match. */
     name = ldb_msg_find_attr_as_string(result->msgs[0], SYSDB_NAME, NULL);
     if (name == NULL || strcmp(name, state->username) != 0) {
-        DEBUG(SSSDBG_TRACE_FUNC, "UPN [%s] does not match target user [%s]. "
-              "Authentication failed.\n", state->authenticated_upn,
-              state->username);
+        if (state->check_upn_method == PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME) {
+            DEBUG(SSSDBG_TRACE_FUNC,
+                  "User [%s] does not match target user [%s]. "
+                  "Authentication failed.\n",
+                  name != NULL ? name : "", state->username);
+        } else {
+            DEBUG(SSSDBG_TRACE_FUNC,
+                  "UPN [%s] does not match target user [%s]. "
+                  "Authentication failed.\n",
+                  state->authenticated_upn, state->username);
+        }
         ret = EACCES;
         goto done;
     }
 
-    DEBUG(SSSDBG_TRACE_FUNC, "User [%s] match UPN [%s]. Authentication was "
-          "successful.\n", state->username, state->authenticated_upn);
+    if (state->check_upn_method == PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME) {
+        DEBUG(SSSDBG_TRACE_FUNC, "User [%s] still exists. Authentication was "
+              "successful.\n", state->username);
+    } else {
+        DEBUG(SSSDBG_TRACE_FUNC, "User [%s] match UPN [%s]. Authentication was "
+              "successful.\n", state->username,
+              state->authenticated_upn);
+    }
 
     ret = EOK;
 

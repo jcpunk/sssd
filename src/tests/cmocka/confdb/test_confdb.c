@@ -42,6 +42,11 @@
 #define TEST_DOMAIN_DISABLED_2 "disabled_2"
 #define TEST_DOMAIN_DISABLED_3 "disabled_3"
 
+#define TEST_GSSAPI_CONF_DB "test_confdb_gssapi.ldb"
+#define TEST_DOMAIN_METHOD_UNSET "method_unset"
+#define TEST_DOMAIN_METHOD_VALID "method_valid"
+#define TEST_DOMAIN_METHOD_INVALID "method_invalid"
+
 
 struct test_ctx {
     struct confdb_ctx *confdb;
@@ -245,6 +250,91 @@ static void test_confdb_get_enabled_domain_list(void **state)
     TALLOC_FREE(tmp_ctx);
 }
 
+static void test_confdb_parse_gssapi_check_upn_method(void **state)
+{
+    enum pam_gssapi_check_upn_method method;
+    const char *invalid[] = { "", "invalid", "provider_upn ", "provider",
+                              "krb5_localname,provider_upn" };
+
+    assert_int_equal(confdb_parse_gssapi_check_upn_method(NULL, &method), EOK);
+    assert_int_equal(method, PAM_GSSAPI_CHECK_UPN_INHERIT);
+
+    assert_int_equal(confdb_parse_gssapi_check_upn_method("provider_upn",
+                                                          &method), EOK);
+    assert_int_equal(method, PAM_GSSAPI_CHECK_UPN_PROVIDER_UPN);
+
+    assert_int_equal(confdb_parse_gssapi_check_upn_method("Provider_UPN",
+                                                          &method), EOK);
+    assert_int_equal(method, PAM_GSSAPI_CHECK_UPN_PROVIDER_UPN);
+
+    assert_int_equal(confdb_parse_gssapi_check_upn_method("krb5_localname",
+                                                          &method), EOK);
+    assert_int_equal(method, PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME);
+
+    assert_int_equal(confdb_parse_gssapi_check_upn_method("KRB5_LocalName",
+                                                          &method), EOK);
+    assert_int_equal(method, PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME);
+
+    for (size_t i = 0; i < N_ELEMENTS(invalid); i++) {
+        assert_int_equal(confdb_parse_gssapi_check_upn_method(invalid[i],
+                                                              &method),
+                         EINVAL);
+    }
+}
+
+static void add_test_param(struct confdb_ctx *confdb, const char *section,
+                           const char *name, const char *value)
+{
+    const char *val[2] = { value, NULL };
+
+    assert_int_equal(confdb_add_param(confdb, true, section, name, val), EOK);
+}
+
+static void test_confdb_domain_gssapi_check_upn_method(void **state)
+{
+    TALLOC_CTX *tmp_ctx = talloc_new(NULL);
+    struct confdb_ctx *confdb;
+    struct sss_domain_info *dom;
+    char *conf_db;
+
+    assert_non_null(tmp_ctx);
+    conf_db = talloc_asprintf(tmp_ctx, "%s/%s", TESTS_PATH,
+                              TEST_GSSAPI_CONF_DB);
+    assert_non_null(conf_db);
+    unlink(conf_db);
+    assert_int_equal(confdb_init(tmp_ctx, &confdb, conf_db), EOK);
+
+    add_test_param(confdb, "config/sssd", "domains",
+                   TEST_DOMAIN_METHOD_UNSET ", " TEST_DOMAIN_METHOD_VALID ", "
+                   TEST_DOMAIN_METHOD_INVALID);
+    add_test_param(confdb, "config/domain/" TEST_DOMAIN_METHOD_UNSET,
+                   "id_provider", "proxy");
+    add_test_param(confdb, "config/domain/" TEST_DOMAIN_METHOD_VALID,
+                   "id_provider", "proxy");
+    add_test_param(confdb, "config/domain/" TEST_DOMAIN_METHOD_VALID,
+                   CONFDB_PAM_GSSAPI_CHECK_UPN_METHOD, "krb5_localname");
+    add_test_param(confdb, "config/domain/" TEST_DOMAIN_METHOD_INVALID,
+                   "id_provider", "proxy");
+    add_test_param(confdb, "config/domain/" TEST_DOMAIN_METHOD_INVALID,
+                   CONFDB_PAM_GSSAPI_CHECK_UPN_METHOD, "invalid");
+
+    assert_int_equal(confdb_get_domain(confdb, TEST_DOMAIN_METHOD_UNSET, &dom),
+                     EOK);
+    assert_int_equal(dom->gssapi_check_upn_method,
+                     PAM_GSSAPI_CHECK_UPN_INHERIT);
+
+    assert_int_equal(confdb_get_domain(confdb, TEST_DOMAIN_METHOD_VALID, &dom),
+                     EOK);
+    assert_int_equal(dom->gssapi_check_upn_method,
+                     PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME);
+
+    /* A domain with an unknown value is not loaded. */
+    assert_int_equal(confdb_get_domain(confdb, TEST_DOMAIN_METHOD_INVALID,
+                                       &dom), ENOENT);
+
+    unlink(conf_db);
+    talloc_free(tmp_ctx);
+}
 
 int main(int argc, const char *argv[])
 {
@@ -267,6 +357,8 @@ int main(int argc, const char *argv[])
         cmocka_unit_test_setup_teardown(test_confdb_get_enabled_domain_list,
                                         confdb_test_setup,
                                         confdb_test_teardown),
+        cmocka_unit_test(test_confdb_parse_gssapi_check_upn_method),
+        cmocka_unit_test(test_confdb_domain_gssapi_check_upn_method),
     };
 
     /* Set debug level to invalid value so we can decide if -d 0 was used. */

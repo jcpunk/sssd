@@ -471,6 +471,18 @@ cache_req_data_set_bypass_dp(struct cache_req_data *data,
 }
 
 void
+cache_req_data_set_disable_switch_to_upn(struct cache_req_data *data,
+                                         bool disable_switch_to_upn)
+{
+    if (data == NULL) {
+        DEBUG(SSSDBG_CRIT_FAILURE, "cache_req_data should never be NULL\n");
+        return;
+    }
+
+    data->disable_switch_to_upn = disable_switch_to_upn;
+}
+
+void
 cache_req_data_set_requested_domains(struct cache_req_data *data,
                                      char **requested_domains)
 {

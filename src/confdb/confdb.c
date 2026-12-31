@@ -1760,6 +1760,28 @@ done:
     return ret;
 }
 
+int
+confdb_parse_gssapi_check_upn_method(const char *value,
+                                     enum pam_gssapi_check_upn_method *_method)
+{
+    if (value == NULL) {
+        *_method = PAM_GSSAPI_CHECK_UPN_INHERIT;
+        return EOK;
+    }
+
+    if (strcasecmp(value, "provider_upn") == 0) {
+        *_method = PAM_GSSAPI_CHECK_UPN_PROVIDER_UPN;
+        return EOK;
+    }
+
+    if (strcasecmp(value, "krb5_localname") == 0) {
+        *_method = PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME;
+        return EOK;
+    }
+
+    return EINVAL;
+}
+
 static errno_t confdb_init_domain_gssapi(struct sss_domain_info *domain,
                                          struct ldb_result *res)
 {
@@ -1786,6 +1808,17 @@ static errno_t confdb_init_domain_gssapi(struct sss_domain_info *domain,
             ret = ENOMEM;
             goto done;
         }
+    }
+
+    tmp = ldb_msg_find_attr_as_string(res->msgs[0],
+                                      CONFDB_PAM_GSSAPI_CHECK_UPN_METHOD,
+                                      NULL);
+    ret = confdb_parse_gssapi_check_upn_method(tmp,
+                                           &domain->gssapi_check_upn_method);
+    if (ret != EOK) {
+        DEBUG(SSSDBG_FATAL_FAILURE, "Invalid value [%s] for [%s]\n",
+              tmp, CONFDB_PAM_GSSAPI_CHECK_UPN_METHOD);
+        goto done;
     }
 
     tmp = ldb_msg_find_attr_as_string(res->msgs[0],

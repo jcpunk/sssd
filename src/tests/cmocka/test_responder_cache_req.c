@@ -1102,6 +1102,59 @@ void test_user_by_name_multiple_domains_requested_domains_notfound(void **state)
     assert_true(test_ctx->dp_called);
 }
 
+static void run_account_name_lookup(struct cache_req_test_ctx *ctx,
+                                    const char *name, errno_t expected)
+{
+    struct cache_req_data *data;
+    struct tevent_req *req;
+
+    data = cache_req_data_name(ctx, CACHE_REQ_USER_BY_NAME, name);
+    assert_non_null(data);
+    cache_req_data_set_disable_switch_to_upn(data, true);
+    req = cache_req_send(ctx, ctx->tctx->ev, ctx->rctx, ctx->ncache, 0,
+                         CACHE_REQ_POSIX_DOM, NULL, data);
+    assert_non_null(req);
+    tevent_req_set_callback(req, cache_req_user_by_name_test_done, ctx);
+    assert_int_equal(test_ev_loop(ctx->tctx), expected);
+    talloc_free(data);
+}
+
+static void test_user_by_name_qualified_no_upn(void **state)
+{
+    struct cache_req_test_ctx *ctx = *state;
+
+    prepare_user(ctx->tctx->dom, &users[0], 1000, time(NULL));
+    mock_parse_inp(users[0].short_name, TEST_DOM_NAME, ERR_OK);
+    run_account_name_lookup(ctx, "test-user1@" TEST_DOM_NAME, EOK);
+    check_user(ctx, &users[0], ctx->tctx->dom);
+    assert_false(ctx->dp_called);
+}
+
+static void test_user_by_name_unknown_domain_no_upn(void **state)
+{
+    struct cache_req_test_ctx *ctx = *state;
+
+    /* The same input succeeds with fallback in test_user_by_upn_cache_valid. */
+    prepare_user(ctx->tctx->dom, &users[0], 1000, time(NULL));
+    mock_parse_inp(NULL, NULL, ERR_DOMAIN_NOT_FOUND);
+    run_account_name_lookup(ctx, users[0].upn, ERR_DOMAIN_NOT_FOUND);
+    assert_false(ctx->dp_called);
+}
+
+static void test_user_by_name_missing_account_no_upn(void **state)
+{
+    struct cache_req_test_ctx *ctx = *state;
+    struct test_user user = users[0];
+
+    /* A cached UPN matches the input, but the account name does not. */
+    user.upn = "missing@" TEST_DOM_NAME;
+    prepare_user(ctx->tctx->dom, &user, 1000, time(NULL));
+    mock_parse_inp("missing", TEST_DOM_NAME, ERR_OK);
+    will_return(__wrap_sss_dp_get_account_send, ctx);
+    mock_account_recv_simple();
+    run_account_name_lookup(ctx, user.upn, ENOENT);
+    assert_true(ctx->dp_called);
+}
 
 void test_user_by_upn_multiple_domains_found(void **state)
 {
@@ -4373,6 +4426,9 @@ int main(int argc, const char *argv[])
         new_multi_domain_test(user_by_name_multiple_domains_requested_domains_found),
         new_multi_domain_test(user_by_name_multiple_domains_requested_domains_notfound),
 
+        new_single_domain_test(user_by_name_qualified_no_upn),
+        new_single_domain_test(user_by_name_unknown_domain_no_upn),
+        new_single_domain_test(user_by_name_missing_account_no_upn),
         new_single_domain_test(user_by_upn_cache_valid),
         new_single_domain_test(user_by_upn_cache_expired),
         new_single_domain_test(user_by_upn_cache_midpoint),

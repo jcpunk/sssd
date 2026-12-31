@@ -448,6 +448,7 @@ cache_req_assume_upn(struct cache_req *cr)
     errno_t ret;
 
     if (cr->plugin->allow_switch_to_upn == false
+            || cr->data->disable_switch_to_upn
             || cr->data->name.input == NULL
             || strchr(cr->data->name.input, '@') == NULL) {
         return false;

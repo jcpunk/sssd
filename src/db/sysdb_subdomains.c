@@ -202,6 +202,7 @@ struct sss_domain_info *new_subdomain(TALLOC_CTX *mem_ctx,
     dom->avoid_by_id_lookups = parent->avoid_by_id_lookups;
 
     dom->gssapi_services = parent->gssapi_services;
+    dom->gssapi_check_upn_method = parent->gssapi_check_upn_method;
     dom->gssapi_indicators_map = parent->gssapi_indicators_map;
     dom->gssapi_indicators_apply = parent->gssapi_indicators_apply;
 
@@ -237,6 +238,7 @@ check_subdom_config_file(struct confdb_ctx *confdb,
 {
     char *sd_conf_path;
     char *case_sensitive_opt;
+    char *check_upn_method;
     TALLOC_CTX *tmp_ctx;
     errno_t ret;
 
@@ -286,6 +288,33 @@ check_subdom_config_file(struct confdb_ctx *confdb,
               "Failed to get %s option for the subdomain: %s\n",
               CONFDB_PAM_GSSAPI_CHECK_UPN, subdomain->name);
         goto done;
+    }
+
+    /* allow to set pam_gssapi_check_upn_method */
+    ret = confdb_get_string(confdb, tmp_ctx, sd_conf_path,
+                            CONFDB_PAM_GSSAPI_CHECK_UPN_METHOD, NULL,
+                            &check_upn_method);
+    if (ret != EOK) {
+        DEBUG(SSSDBG_OP_FAILURE,
+              "Failed to get %s option for the subdomain: %s\n",
+              CONFDB_PAM_GSSAPI_CHECK_UPN_METHOD, subdomain->name);
+        goto done;
+    }
+
+    if (check_upn_method != NULL) {
+        ret = confdb_parse_gssapi_check_upn_method(check_upn_method,
+                                        &subdomain->gssapi_check_upn_method);
+        if (ret != EOK) {
+            /* An error here stops the update of all domains. Keep the
+             * subdomain and make only its GSSAPI check fail. */
+            DEBUG(SSSDBG_CRIT_FAILURE,
+                  "Invalid value [%s] for %s in the subdomain: %s. "
+                  "GSSAPI authentication will fail for its users when the "
+                  "principal check is enabled.\n",
+                  check_upn_method, CONFDB_PAM_GSSAPI_CHECK_UPN_METHOD,
+                  subdomain->name);
+            subdomain->gssapi_check_upn_method = PAM_GSSAPI_CHECK_UPN_INVALID;
+        }
     }
 
     /* allow to set pam_gssapi_indicators_map */

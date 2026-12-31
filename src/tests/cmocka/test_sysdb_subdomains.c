@@ -232,6 +232,74 @@ static void test_sysdb_master_domain_ops(void **state)
     assert_string_equal(test_ctx->tctx->dom->forest, "forest2");
 }
 
+static void store_test_subdomain(struct subdom_test_ctx *test_ctx,
+                                 const char *name, const char *sid)
+{
+    errno_t ret;
+
+    ret = sysdb_subdomain_store(test_ctx->tctx->sysdb, name, name, name, name,
+                                sid, MPG_DISABLED, NULL, 0, IPA_TRUST_UNKNOWN,
+                                NULL);
+    assert_int_equal(ret, EOK);
+}
+
+static void set_subdomain_check_upn_method(struct subdom_test_ctx *test_ctx,
+                                           const char *subdom_name,
+                                           const char *value)
+{
+    const char *val[2] = { value, NULL };
+    char *path;
+    errno_t ret;
+
+    path = subdomain_create_conf_path_from_str(test_ctx,
+                                               test_ctx->tctx->dom->name,
+                                               subdom_name);
+    assert_non_null(path);
+    ret = confdb_add_param(test_ctx->tctx->confdb, true, path,
+                           CONFDB_PAM_GSSAPI_CHECK_UPN_METHOD, val);
+    assert_int_equal(ret, EOK);
+    talloc_free(path);
+}
+
+static void test_sysdb_subdomain_gssapi_check_upn_method(void **state)
+{
+    struct subdom_test_ctx *test_ctx =
+        talloc_get_type(*state, struct subdom_test_ctx);
+    struct sss_domain_info *parent = test_ctx->tctx->dom;
+    struct sss_domain_info *sub;
+    errno_t ret;
+
+    /* A trusted domain uses the value of its parent domain. */
+    parent->gssapi_check_upn_method = PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME;
+    store_test_subdomain(test_ctx, "inherit.sub", "S-1");
+    ret = sysdb_update_subdomains(parent, test_ctx->tctx->confdb);
+    assert_int_equal(ret, EOK);
+    sub = find_domain_by_name(parent, "inherit.sub", true);
+    assert_non_null(sub);
+    assert_int_equal(sub->gssapi_check_upn_method,
+                     PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME);
+
+    /* The section of the trusted domain overrides the parent domain. */
+    set_subdomain_check_upn_method(test_ctx, "override.sub", "provider_upn");
+    store_test_subdomain(test_ctx, "override.sub", "S-2");
+    ret = sysdb_update_subdomains(parent, test_ctx->tctx->confdb);
+    assert_int_equal(ret, EOK);
+    sub = find_domain_by_name(parent, "override.sub", true);
+    assert_non_null(sub);
+    assert_int_equal(sub->gssapi_check_upn_method,
+                     PAM_GSSAPI_CHECK_UPN_PROVIDER_UPN);
+
+    /* An unknown value does not use the value of the parent domain. */
+    set_subdomain_check_upn_method(test_ctx, "invalid.sub", "invalid");
+    store_test_subdomain(test_ctx, "invalid.sub", "S-3");
+    ret = sysdb_update_subdomains(parent, test_ctx->tctx->confdb);
+    assert_int_equal(ret, EOK);
+    sub = find_domain_by_name(parent, "invalid.sub", true);
+    assert_non_null(sub);
+    assert_int_equal(sub->gssapi_check_upn_method,
+                     PAM_GSSAPI_CHECK_UPN_INVALID);
+}
+
 /* Parent domain totally separate from subdomains that imitate
  * IPA domain and two forests
  */
@@ -609,6 +677,10 @@ int main(int argc, const char *argv[])
         cmocka_unit_test_setup_teardown(test_sysdb_subdomain_create,
                                         test_sysdb_subdom_setup,
                                         test_sysdb_subdom_teardown),
+        cmocka_unit_test_setup_teardown(
+                                test_sysdb_subdomain_gssapi_check_upn_method,
+                                test_sysdb_subdom_setup,
+                                test_sysdb_subdom_teardown),
         cmocka_unit_test_setup_teardown(test_sysdb_link_forest_root_ipa,
                                         test_sysdb_subdom_setup,
                                         test_sysdb_subdom_teardown),

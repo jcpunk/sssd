@@ -480,6 +480,7 @@ static int errno_to_pam(pam_handle_t *pamh, errno_t ret)
             TRACE(pamh, "SSSD socket does not exist");
             return PAM_AUTHINFO_UNAVAIL;
         case EPERM:
+        case EACCES:
             TRACE(pamh, "Authentication failed");
             return PAM_AUTH_ERR;
         default:

@@ -75,6 +75,7 @@ struct pam_ctx {
     char **gssapi_indicators_map;
     char **gssapi_indicators_apply;
     bool gssapi_check_upn;
+    enum pam_gssapi_check_upn_method gssapi_check_upn_method;
     bool passkey_auth;
     char **json_services;
 };
@@ -185,6 +186,14 @@ errno_t pam_eval_prompting_config(struct pam_ctx *pctx, struct pam_data *pd,
 enum pam_initgroups_scheme pam_initgroups_string_to_enum(const char *str);
 const char *pam_initgroup_enum_to_string(enum pam_initgroups_scheme scheme);
 
+enum pam_gssapi_check_upn_method
+pam_gssapi_get_check_upn_method(const struct pam_ctx *pam_ctx,
+                                const struct sss_domain_info *domain);
+/* EOK if the local name is the target user, EACCES if it is not, or the error
+ * of a failed parse or allocation. */
+errno_t pam_gssapi_check_localname(const struct sss_domain_info *domain,
+                                   const char *username,
+                                   const char *localname);
 int pam_cmd_gssapi_init(struct cli_ctx *cli_ctx);
 int pam_cmd_gssapi_sec_ctx(struct cli_ctx *cctx);
 

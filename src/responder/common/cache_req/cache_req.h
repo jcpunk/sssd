@@ -177,6 +177,11 @@ void
 cache_req_data_set_bypass_dp(struct cache_req_data *data,
                              bool bypass_dp);
 
+/* If set, a lookup by name does not change into a lookup by UPN. */
+void
+cache_req_data_set_disable_switch_to_upn(struct cache_req_data *data,
+                                         bool disable_switch_to_upn);
+
 void
 cache_req_data_set_requested_domains(struct cache_req_data *data,
                                      char **requested_domains);

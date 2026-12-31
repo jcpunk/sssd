@@ -4973,6 +4973,96 @@ void test_pam_passkey_auth_send(void **state)
     talloc_free(tmp_ctx);
 }
 #endif
+
+static void test_pam_gssapi_get_check_upn_method(void **state)
+{
+    struct pam_ctx pam = { 0 };
+    struct sss_domain_info dom = { 0 };
+    /* The [pam] value is never PAM_GSSAPI_CHECK_UPN_INHERIT. */
+    const struct {
+        enum pam_gssapi_check_upn_method pam;
+        enum pam_gssapi_check_upn_method domain;
+        enum pam_gssapi_check_upn_method expected;
+    } cases[] = {
+        { PAM_GSSAPI_CHECK_UPN_PROVIDER_UPN, PAM_GSSAPI_CHECK_UPN_INHERIT,
+          PAM_GSSAPI_CHECK_UPN_PROVIDER_UPN },
+        { PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME, PAM_GSSAPI_CHECK_UPN_INHERIT,
+          PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME },
+        { PAM_GSSAPI_CHECK_UPN_PROVIDER_UPN,
+          PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME,
+          PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME },
+        { PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME,
+          PAM_GSSAPI_CHECK_UPN_PROVIDER_UPN,
+          PAM_GSSAPI_CHECK_UPN_PROVIDER_UPN },
+        { PAM_GSSAPI_CHECK_UPN_KRB5_LOCALNAME, PAM_GSSAPI_CHECK_UPN_INVALID,
+          PAM_GSSAPI_CHECK_UPN_INVALID },
+    };
+
+    for (size_t i = 0; i < N_ELEMENTS(cases); i++) {
+        pam.gssapi_check_upn_method = cases[i].pam;
+        dom.gssapi_check_upn_method = cases[i].domain;
+        assert_int_equal(pam_gssapi_get_check_upn_method(&pam, &dom),
+                         cases[i].expected);
+    }
+}
+
+static void test_pam_gssapi_check_localname(void **state)
+{
+    TALLOC_CTX *tmp_ctx = talloc_new(NULL);
+    struct sss_domain_info dom = { 0 };
+    const char *user = "alice@local";
+    const char *denied[] = { "bob", "alic", "alice2", "alice@other",
+                             "alice@local@other", "alice@", "@local", "" };
+    errno_t ret;
+
+    assert_non_null(tmp_ctx);
+    dom.name = discard_const("local");
+    dom.case_sensitive = true;
+    ret = sss_names_init_from_args(tmp_ctx, SSS_DEFAULT_RE, "%1$s@%2$s",
+                                   &dom.names);
+    assert_int_equal(ret, EOK);
+
+    /* A local name with no domain part is a user of the given domain. */
+    assert_int_equal(pam_gssapi_check_localname(&dom, user, "alice"), EOK);
+    assert_int_equal(pam_gssapi_check_localname(&dom, user, "alice@local"),
+                     EOK);
+    assert_int_equal(pam_gssapi_check_localname(&dom, user, "alice@LOCAL"),
+                     EOK);
+
+    for (size_t i = 0; i < N_ELEMENTS(denied); i++) {
+        assert_int_equal(pam_gssapi_check_localname(&dom, user, denied[i]),
+                         EACCES);
+    }
+
+    /* The comparison of the name obeys case_sensitive of the domain. */
+    assert_int_equal(pam_gssapi_check_localname(&dom, user, "Alice"), EACCES);
+    dom.case_sensitive = false;
+    assert_int_equal(pam_gssapi_check_localname(&dom, user, "Alice"), EOK);
+    assert_int_equal(pam_gssapi_check_localname(&dom, user, "bob"), EACCES);
+    dom.case_sensitive = true;
+
+    /* The domain part can be the flat name of the domain. */
+    assert_int_equal(pam_gssapi_check_localname(&dom, user, "alice@FLAT"),
+                     EACCES);
+    dom.flat_name = discard_const("FLAT");
+    assert_int_equal(pam_gssapi_check_localname(&dom, user, "alice@flat"),
+                     EOK);
+    talloc_zfree(dom.names);
+    ret = sss_names_init_from_args(tmp_ctx, SSS_IPA_AD_DEFAULT_RE,
+                                   "%1$s@%2$s", &dom.names);
+    assert_int_equal(ret, EOK);
+    assert_int_equal(pam_gssapi_check_localname(&dom, user, "FLAT\\alice"),
+                     EOK);
+    assert_int_equal(pam_gssapi_check_localname(&dom, user, "OTHER\\alice"),
+                     EACCES);
+
+    /* The name of the target user must be an internal name. */
+    assert_int_not_equal(pam_gssapi_check_localname(&dom, "alice", "alice"),
+                         EOK);
+
+    talloc_free(tmp_ctx);
+}
+
 int main(int argc, const char *argv[])
 {
     poptContext pc;
@@ -5240,6 +5330,8 @@ int main(int argc, const char *argv[])
                                         pam_test_setup_2fa_single_and_service_prompt, pam_test_teardown),
         cmocka_unit_test_setup_teardown(test_pam_prompting_2fa_single_and_service_srv,
                                         pam_test_setup_2fa_single_and_service_prompt, pam_test_teardown),
+        cmocka_unit_test(test_pam_gssapi_get_check_upn_method),
+        cmocka_unit_test(test_pam_gssapi_check_localname),
     };
 
     /* Set debug level to invalid value so we can decide if -d 0 was used. */

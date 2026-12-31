@@ -1992,6 +1992,63 @@ pam_gssapi_services = sudo, sudo-i
                     </listitem>
                 </varlistentry>
                 <varlistentry>
+                    <term>pam_gssapi_check_upn_method (string)</term>
+                    <listitem>
+                        <para>
+                            The method that SSSD uses to associate the
+                            Kerberos principal with the user when
+                            <option>pam_gssapi_check_upn</option> is True.
+                            The following values are allowed:
+                            <variablelist>
+                            <varlistentry><term>provider_upn</term>
+                                <listitem><para>Find the user by the
+                                principal in the domain of the user. The
+                                principal must be the user principal name,
+                                the canonical user principal name or the
+                                email address of the user.</para></listitem>
+                            </varlistentry>
+                            <varlistentry><term>krb5_localname</term>
+                                <listitem><para>Map the principal to a user
+                                name with the Kerberos library and its
+                                localauth mapping, which normally comes from
+                                the <option>auth_to_local</option> settings
+                                of <filename>krb5.conf</filename>. The mapped
+                                name must be the name of the user. Use this
+                                method for users that have no user principal
+                                name, for example users from the proxy
+                                provider. The Kerberos settings then decide
+                                which principals can authenticate as a user.
+                                Read the <quote>PRINCIPAL MAPPING</quote>
+                                section of
+                                <citerefentry>
+                                    <refentrytitle>pam_sss_gss</refentrytitle>
+                                    <manvolnum>8</manvolnum>
+                                </citerefentry> before you use this
+                                method.</para></listitem>
+                            </varlistentry>
+                            </variablelist>
+                        </para>
+                        <para>
+                            An unknown value is an error. The PAM responder
+                            does not start if the value is in the [pam]
+                            section. SSSD does not load the domain if the
+                            value is in a domain section. If the value is in
+                            a trusted domain section, GSSAPI authentication
+                            fails for the users of that trusted domain when
+                            the principal check is enabled.
+                        </para>
+                        <para>
+                            Note: This option can also be set per-domain which
+                            overwrites the value in [pam] section. It can also
+                            be set for trusted domain which overwrites the value
+                            in the domain section.
+                        </para>
+                        <para>
+                            Default: provider_upn
+                        </para>
+                    </listitem>
+                </varlistentry>
+                <varlistentry>
                     <term>pam_gssapi_indicators_map (string)</term>
                     <listitem>
                         <para>
@@ -4597,6 +4654,7 @@ ldap_user_extra_attrs = phone:telephoneNumber
             <para>use_fully_qualified_names</para>
             <para>pam_gssapi_services</para>
             <para>pam_gssapi_check_upn</para>
+            <para>pam_gssapi_check_upn_method</para>
         <para>
             For more details about these options see their individual description
             in the manual page.

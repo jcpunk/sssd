@@ -55,6 +55,13 @@
             defined in LDAP.
         </para>
         <para>
+            A user that has no user principal name, for example a user from
+            the proxy provider, fails this check. For such users, set
+            <option>pam_gssapi_check_upn_method</option> to
+            <quote>krb5_localname</quote>. See <quote>PRINCIPAL
+            MAPPING</quote>.
+        </para>
+        <para>
             To enable GSSAPI authentication in SSSD, set
             <option>pam_gssapi_services</option> option in [pam] or domain
             section of sssd.conf. The service credentials need to be stored
@@ -153,6 +160,74 @@
         </variablelist>
     </refsect1>
 
+    <refsect1 id='principal_mapping'>
+        <title>PRINCIPAL MAPPING</title>
+        <para>
+            If <option>pam_gssapi_check_upn_method</option> is
+            <quote>krb5_localname</quote>, SSSD calls
+            <function>gss_localname()</function> to map the Kerberos
+            principal to a user name. Authentication is successful only if
+            this name is the name of the user. SSSD does not use the
+            <filename>.k5login</filename> file of the user.
+        </para>
+        <para>
+            By default, the Kerberos library does the mapping with the
+            <option>auth_to_local_names</option> and
+            <option>auth_to_local</option> settings of
+            <citerefentry>
+                <refentrytitle>krb5.conf</refentrytitle>
+                <manvolnum>5</manvolnum>
+            </citerefentry>. Localauth plugins can provide or change the
+            mapping. The library reads these settings only from the [realms]
+            section of the <option>default_realm</option>. It does not use
+            the <option>krb5_realm</option> option of the SSSD domain, and it
+            does not use the realm of the principal to select the section.
+            If that section has no <option>auth_to_local</option> setting, a
+            principal of the default realm that has one component maps to
+            that component: <quote>alice@EXAMPLE.COM</quote> maps to
+            <quote>alice</quote> if EXAMPLE.COM is the default realm. All
+            other principals need an explicit mapping.
+        </para>
+        <para>
+            SSSD compares the mapped name with the name of the user and
+            then refreshes the target user by that name. It never searches
+            for the mapped name, thus a user principal name, an email
+            address, an alias or an override name of the user does not
+            match. The comparison obeys the
+            <option>case_sensitive</option> option of the domain.
+        </para>
+        <para>
+            A mapped name with no domain part matches the user of that name
+            in each domain, also in a domain that has
+            <option>use_fully_qualified_names</option> set. To permit only
+            one domain, write rules that give a fully qualified name, for
+            example <quote>alice@domain_name</quote>. Such a name matches
+            only a user of that domain.
+            <option>domain_resolution_order</option> selects the domain of
+            the user when the login name has no domain part. It has no
+            effect on the comparison.
+        </para>
+        <para>
+            The Kerberos settings decide which principals can authenticate
+            as a user. Examine them before you use this method.
+            <option>auth_to_local_names</option> compares the principal
+            without its realm, so an entry applies to a principal of that
+            name from each realm that the host accepts tickets from. An
+            <option>auth_to_local</option> rule that removes the realm from
+            all principals has the same effect. Other applications on the
+            host also use these settings.
+        </para>
+        <para>
+            The mapping must be available from a localauth source that works
+            inside the SSSD services, normally <filename>krb5.conf</filename>.
+            <citerefentry>
+                <refentrytitle>sssd_krb5_localauth_plugin</refentrytitle>
+                <manvolnum>8</manvolnum>
+            </citerefentry> is not a reliable source for this check, because
+            the SSSD services do not send requests to SSSD.
+        </para>
+    </refsect1>
+
     <refsect1 id='examples'>
         <title>EXAMPLES</title>
         <para>
@@ -173,6 +248,32 @@ pam_gssapi_services = sudo, sudo-i
 ...
 auth sufficient pam_sss_gss.so
 ...
+        </programlisting>
+        <para>
+            If the proxy provider reads users with no user principal name
+            from <quote>altfiles</quote>, keep the check of the principal
+            and let Kerberos map each principal to its user name:
+        </para>
+        <programlisting>
+[domain/local]
+id_provider = proxy
+proxy_lib_name = altfiles
+auth_provider = krb5
+krb5_realm = EXAMPLE.COM
+pam_gssapi_services = sudo, sudo-i
+pam_gssapi_check_upn_method = krb5_localname
+        </programlisting>
+        <para>
+            To let more than one principal authenticate as a user, add
+            rules to the section of the default realm in
+            <filename>krb5.conf</filename>. Keep the DEFAULT rule last:
+        </para>
+        <programlisting>
+[realms]
+ EXAMPLE.COM = {
+  auth_to_local = RULE:[2:$1/$2@$0](^alice/admin@EXAMPLE\.COM$)s/.*/alice/
+  auth_to_local = DEFAULT
+ }
         </programlisting>
     </refsect1>
 
@@ -208,7 +309,30 @@ auth sufficient pam_sss_gss.so
             user [$username].": You are using credentials that can not be mapped
             to the user that is being authenticated. Try to use kswitch to
             select different principal, make sure you authenticated with SSSD or
-            consider disabling <option>pam_gssapi_check_upn</option>.
+            consider disabling <option>pam_gssapi_check_upn</option>. If the
+            users have no user principal name, see
+            <option>pam_gssapi_check_upn_method</option>.
+        </para>
+        <para>
+            5. Authentication does not work with the
+            <quote>krb5_localname</quote> method and SSSD sssd-pam log
+            contains "No valid local name for principal [$UPN]": Kerberos has
+            no mapping for the principal. Add a mapping to the [realms]
+            section of the default realm in <filename>krb5.conf</filename>.
+        </para>
+        <para>
+            6. Authentication does not work with the
+            <quote>krb5_localname</quote> method and SSSD sssd-pam log
+            contains "Local name [$name] of principal [$UPN] is not target
+            user [$username].", "User [$username] was not found." or "User
+            [$name] does not match target user [$username].": Kerberos
+            mapped the principal to a name that is not the user that is
+            being authenticated, or the target user is no longer in the
+            cache and in the provider. Use kswitch to select a different
+            principal, or correct the mapping in
+            <filename>krb5.conf</filename>. SSSD writes these messages, and
+            the messages of item 4, only if <option>debug_level</option> of
+            the [pam] section is 6 or more.
         </para>
         <programlisting>
 [domain_realm]

@@ -52,6 +52,7 @@
 #define DEFAULT_PAM_PASSKEY_AUTH true
 #define DEFAULT_PAM_CERT_DB_PATH SYSCONFDIR"/sssd/pki/sssd_auth_ca_db.pem"
 #define DEFAULT_PAM_INITGROUPS_SCHEME "no_session"
+#define DEFAULT_PAM_GSSAPI_CHECK_UPN_METHOD "provider_upn"
 
 static errno_t get_trusted_uids(struct pam_ctx *pctx)
 {
@@ -376,6 +377,25 @@ static int pam_process_init(TALLOC_CTX *mem_ctx,
     if (ret != EOK) {
         DEBUG(SSSDBG_FATAL_FAILURE, "Failed to read %s [%d]: %s\n",
               CONFDB_PAM_GSSAPI_CHECK_UPN, ret, sss_strerror(ret));
+        goto done;
+    }
+
+    ret = confdb_get_string(pctx->rctx->cdb, pctx, CONFDB_PAM_CONF_ENTRY,
+                            CONFDB_PAM_GSSAPI_CHECK_UPN_METHOD,
+                            DEFAULT_PAM_GSSAPI_CHECK_UPN_METHOD, &tmpstr);
+    if (ret != EOK) {
+        DEBUG(SSSDBG_FATAL_FAILURE, "Failed to read %s [%d]: %s\n",
+              CONFDB_PAM_GSSAPI_CHECK_UPN_METHOD, ret, sss_strerror(ret));
+        goto done;
+    }
+    DEBUG(SSSDBG_TRACE_INTERNAL, "Found value [%s] for option [%s].\n", tmpstr,
+                                 CONFDB_PAM_GSSAPI_CHECK_UPN_METHOD);
+
+    ret = confdb_parse_gssapi_check_upn_method(tmpstr,
+                                             &pctx->gssapi_check_upn_method);
+    if (ret != EOK) {
+        DEBUG(SSSDBG_FATAL_FAILURE, "Unknown value [%s] for option %s.\n",
+                                    tmpstr, CONFDB_PAM_GSSAPI_CHECK_UPN_METHOD);
         goto done;
     }
 
